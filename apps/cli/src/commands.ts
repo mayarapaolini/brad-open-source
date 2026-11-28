@@ -6,7 +6,7 @@ import { TransferError, exportData, importData, previewImport } from "@brad/api/
 import { Store } from "@brad/api/store";
 import { parseInkusCatalog } from "@brad/discovery";
 import { AGENT_STATES, isGrantValid, syntheticRegressionVerifier, validateExport, validateLifeMap, type LearningEvent, type LifeDomainId } from "@brad/domain";
-import { FixedApprovalBroker, ScriptedModel, runTurn, type ToolExecutor } from "@brad/harness";
+import { FixedApprovalBroker, ScriptedModel, runTurn, type ExecutionGate, type ToolExecutor } from "@brad/harness";
 
 export interface Io {
   out: (line: string) => void;
@@ -342,6 +342,14 @@ function lifeMapNotesTool(store: Store): ToolExecutor {
 }
 
 /**
+ * The gate `brad run` passes to `runTurn`. `runTurn` has no default gate (plan E2), so this is chosen explicitly and out loud:
+ * `brad run` is the local pilot with a scripted model and no provider, so there is no applied state to compare with an Inkus
+ * spec yet. It is NOT a spec check. Once `brad diff`/`brad apply` and a provider exist (plan E3+), this becomes
+ * `createSpecGate` with the Inkus resolver and fails closed; until then no real model can be wired to this command.
+ */
+const LOCAL_PILOT_GATE: ExecutionGate = { check: async () => ({ allowed: true, specHash: "local-pilot-no-spec-check" }) };
+
+/**
  * Phase 1 agent-execution harness pilot (ADR-0007): runs the real `runTurn` loop — context
  * assembly (recalled learnings, when an Inkus connection is wired up for this agent), a
  * deterministic `ScriptedModel` (no real LLM is called anywhere in this repo), `policy-engine`
@@ -393,10 +401,12 @@ async function runCommand(argv: string[], io: Io): Promise<number> {
       { text: `Looked up the note for ${domain} before answering "${goal}".`, toolCalls: [] },
     ]);
 
+    io.out("Gate: local pilot (scripted model, no provider) — the Inkus spec gate is not applied to this command yet.");
     const result = await runTurn({
       agent,
       goal,
       domain,
+      gate: LOCAL_PILOT_GATE,
       model,
       tools: [lifeMapNotesTool(store)],
       approvals: new FixedApprovalBroker("unavailable"),
@@ -412,6 +422,7 @@ async function runCommand(argv: string[], io: Io): Promise<number> {
     io.out(`Final: ${result.finalText ?? `(no final answer — ${result.status})`}`);
     const decision = store.addDecision("run", { agentId: agent.id, goal, domain }, result);
     io.out(`Stored as local decision record #${decision.id} (pnpm run brad doctor shows the total count).`);
+    if (result.blocked) io.err(`run: blocked (${result.blocked.reason}) — ${result.blocked.message}${result.blocked.hint ? ` ${result.blocked.hint}` : ""}`);
     return result.status === "completed" ? EXIT.ok : EXIT.problem;
   } finally {
     store.close();

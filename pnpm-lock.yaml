@@ -179,6 +179,9 @@ importers:
         specifier: workspace:*
         version: link:../policy-engine
     devDependencies:
+      '@brad/adapter-inkus':
+        specifier: workspace:*
+        version: link:../adapter-inkus
       '@brad/agent-factory':
         specifier: workspace:*
         version: link:../agent-factory

@@ -1,5 +1,6 @@
 import type { AgentDefinition, Boundaries, ConsentGrant, LearningEvent, LifeDomainId } from "@brad/domain";
 import { evaluate, type PolicyContext } from "@brad/policy-engine";
+import type { ExecutionGate, GateDecision } from "./gate";
 import type { ApprovalBroker, ModelAdapter, RunResult, RunStep, ToolCall, ToolExecutor, ToolResult, TurnContext } from "./types";
 
 export interface RunTurnOptions {
@@ -9,6 +10,9 @@ export interface RunTurnOptions {
    *  its `actionDomains` for a cross-cutting agent. Required explicitly so a cross-cutting
    *  agent never silently defaults into a domain the owner never listed. */
   domain: LifeDomainId;
+  /** Required, with no permissive default (plan E2): asked before the model is ever called, and a run only starts on
+   *  an explicit `allowed`. A blocked, throwing or missing gate stops the run. */
+  gate: ExecutionGate;
   model: ModelAdapter;
   tools: ToolExecutor[];
   approvals: ApprovalBroker;
@@ -38,11 +42,26 @@ function toolFor(tools: ToolExecutor[], call: ToolCall): ToolExecutor | undefine
  * for every other action in this codebase.
  */
 export async function runTurn(options: RunTurnOptions): Promise<RunResult> {
+  // JS callers and `as any` casts can still omit it: fail loudly instead of running ungated.
+  if (!options.gate || typeof options.gate.check !== "function") {
+    throw new TypeError("runTurn requires a `gate`: there is no default that lets a run start without one");
+  }
   const { agent, goal, domain, model, tools, approvals, policy, maxSteps = DEFAULT_MAX_STEPS } = options;
   const now = options.now ?? (() => new Date().toISOString());
   const learnings = options.learnings ?? [];
   const history: TurnContext["history"] = [];
   const steps: RunStep[] = [];
+
+  let decision: GateDecision;
+  try {
+    decision = await options.gate.check(agent.id);
+  } catch {
+    decision = { allowed: false, reason: "gate_error", message: "The pre-execution gate failed; the run was stopped before calling the model." };
+  }
+  if (decision.allowed !== true) {
+    const { reason, message, hint } = decision;
+    return { agentId: agent.id, goal, steps, finalText: null, status: "blocked", blocked: { reason, message, ...(hint ? { hint } : {}) } };
+  }
 
   for (let step = 0; step < maxSteps; step++) {
     const turn = await model.next({ agent, goal, learnings, history });
