@@ -6,7 +6,7 @@ import { TransferError, exportData, importData, previewImport } from "@brad/api/
 import { Store } from "@brad/api/store";
 import { parseInkusCatalog } from "@brad/discovery";
 import { AGENT_STATES, isGrantValid, syntheticRegressionVerifier, validateExport, validateLifeMap, type LearningEvent, type LifeDomainId } from "@brad/domain";
-import { FixedApprovalBroker, ScriptedModel, runTurn, type ExecutionGate, type ToolExecutor } from "@brad/harness";
+import { FixedApprovalBroker, ScriptedModel, runTurn, summarizeGrants, type ExecutionGate, type ToolExecutor } from "@brad/harness";
 
 export interface Io {
   out: (line: string) => void;
@@ -347,7 +347,13 @@ function lifeMapNotesTool(store: Store): ToolExecutor {
  * spec yet. It is NOT a spec check. Once `brad diff`/`brad apply` and a provider exist (plan E3+), this becomes
  * `createSpecGate` with the Inkus resolver and fails closed; until then no real model can be wired to this command.
  */
-const LOCAL_PILOT_GATE: ExecutionGate = { check: async () => ({ allowed: true, specHash: "local-pilot-no-spec-check" }) };
+const LOCAL_PILOT_GATE: ExecutionGate = {
+  check: async () => ({
+    allowed: true,
+    specHash: "local-pilot-no-spec-check",
+    grants: { report: { known: false }, summary: summarizeGrants({ known: false }) },
+  }),
+};
 
 /**
  * Phase 1 agent-execution harness pilot (ADR-0007): runs the real `runTurn` loop — context

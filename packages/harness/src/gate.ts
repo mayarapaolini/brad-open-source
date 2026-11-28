@@ -9,25 +9,60 @@
 
 export type SpecStatus = "draft" | "active" | "deprecated";
 
+export type SkillState = "active" | "draft" | "deprecated" | "missing";
+export type GrantState = "granted" | "requested_not_granted" | "granted_not_requested" | "expired_or_revoked";
+
+/** The grant picture for the agent. `known: false` means the read failed: shown as "unknown", never as ok. */
+export type GrantsReport = { known: true; entries: { capability: string; state: GrantState }[] } | { known: false };
+
 /** What the gate needs to know about the spec Inkus returned for an agent. */
 export interface ResolvedSpec {
   status: SpecStatus;
   /** Canonical hash of the spec's content (not of its id or version). */
   hash: string;
+  /** The skills the spec pins, with their state in Inkus. Every one must be active. */
+  skills: { skillId: string; version: number; state: SkillState }[];
+  /** Informational only: grants never block a run here (the policy engine decides permissions at run time). */
+  grants: GrantsReport;
 }
 
 export type GateBlockReason =
   | "inkus_unavailable" // timeout or error talking to Inkus (after the one short retry)
   | "no_active_spec" // Inkus has no spec for this agent
   | "spec_not_active" // the latest spec is draft or deprecated
+  | "skill_missing" // the spec pins a skill (and version) that does not exist in Inkus
+  | "skill_not_active" // a pinned skill is draft or deprecated
   | "applied_state_unavailable" // could not read what is applied in the provider (after the one short retry)
   | "not_applied" // nothing is applied in the provider yet
   | "hash_mismatch" // what is applied is not what Inkus says is active
   | "gate_error"; // the gate itself failed: never treated as permission
 
+/** Grants are information, never a reason to block. `summary` is the text shown with the decision. */
+export interface GrantsInfo {
+  report: GrantsReport;
+  summary: string;
+}
+
 export type GateDecision =
-  | { allowed: true; specHash: string }
-  | { allowed: false; reason: GateBlockReason; message: string; hint?: string };
+  | { allowed: true; specHash: string; grants: GrantsInfo }
+  | { allowed: false; reason: GateBlockReason; message: string; hint?: string; grants: GrantsInfo };
+
+const list = (names: string[]): string => (names.length ? names.join(", ") : "none");
+
+/**
+ * One line with the grant state per capability (plan 9.4). It states a fact; it does not block, and it does not say the
+ * agent "can" do anything: whoever decides an action is the policy engine.
+ */
+export function summarizeGrants(report: GrantsReport): string {
+  if (!report.known) return "Grants: unknown (could not read them). Not a reason to block; the policy engine decides each action.";
+  const of = (state: GrantState) => report.entries.filter((e) => e.state === state).map((e) => e.capability);
+  const missing = of("requested_not_granted");
+  return (
+    `Grants (information only): granted: ${list(of("granted"))}; requested but not granted: ${list(missing)}; ` +
+    `granted but not requested: ${list(of("granted_not_requested"))}; expired or revoked: ${list(of("expired_or_revoked"))}.` +
+    (missing.length ? " Actions that depend on the ungranted capabilities will be denied by the policy engine." : "")
+  );
+}
 
 /** Anything that can say yes or no before a run. `runTurn` requires one: there is no permissive default. */
 export interface ExecutionGate {
@@ -98,46 +133,75 @@ export function createSpecGate(options: SpecGateOptions): ExecutionGate {
 
   return {
     async check(agentId) {
+      const unknown: GrantsInfo = { report: { known: false }, summary: summarizeGrants({ known: false }) };
+      const block = (reason: GateBlockReason, message: string, grants: GrantsInfo, hint?: string): GateDecision => ({
+        allowed: false,
+        reason,
+        message: `${message} ${grants.summary}`,
+        ...(hint ? { hint } : {}),
+        grants,
+      });
+
       const spec = await attempt(() => resolveSpec(agentId));
       if (!spec.ok) {
-        return {
-          allowed: false,
-          reason: "inkus_unavailable",
-          message: `Inkus ${spec.timedOut ? "did not answer in time" : "returned an error"} after ${times(spec.tries)}; the run was stopped before calling the model.`,
-        };
+        return block(
+          "inkus_unavailable",
+          `Inkus ${spec.timedOut ? "did not answer in time" : "returned an error"} after ${times(spec.tries)}; the run was stopped before calling the model.`,
+          unknown,
+        );
       }
       if (spec.value === null) {
-        return { allowed: false, reason: "no_active_spec", message: "Inkus has no spec for this agent; the run was stopped before calling the model." };
+        return block("no_active_spec", "Inkus has no spec for this agent; the run was stopped before calling the model.", unknown);
       }
+      const grants: GrantsInfo = { report: spec.value.grants, summary: summarizeGrants(spec.value.grants) };
       if (spec.value.status !== "active") {
-        return {
-          allowed: false,
-          reason: "spec_not_active",
-          message: `The latest spec in Inkus is ${spec.value.status}, not active; the run was stopped before calling the model.`,
-          hint: "A person has to activate the spec in Inkus first.",
-        };
+        return block(
+          "spec_not_active",
+          `The latest spec in Inkus is ${spec.value.status}, not active; the run was stopped before calling the model.`,
+          grants,
+          "A person has to activate the spec in Inkus first.",
+        );
+      }
+
+      // Every skill the spec pins must be active, at the pinned version. Missing or not active stops the run.
+      const missing = spec.value.skills.filter((s) => s.state === "missing");
+      if (missing.length > 0) {
+        return block(
+          "skill_missing",
+          `The spec pins ${missing.length === 1 ? "a skill" : "skills"} that ${missing.length === 1 ? "does" : "do"} not exist in Inkus: ${missing.map((s) => `${s.skillId}@${s.version}`).join(", ")}; the run was stopped before calling the model.`,
+          grants,
+        );
+      }
+      const inactive = spec.value.skills.filter((s) => s.state !== "active");
+      if (inactive.length > 0) {
+        return block(
+          "skill_not_active",
+          `A pinned skill is not active: ${inactive.map((s) => `${s.skillId}@${s.version} (${s.state})`).join(", ")}; the run was stopped before calling the model.`,
+          grants,
+          "A person has to update the skill reference or activate the skill in Inkus first.",
+        );
       }
 
       const applied = await attempt(() => appliedHash(agentId));
       if (!applied.ok) {
-        return {
-          allowed: false,
-          reason: "applied_state_unavailable",
-          message: `Could not read what is applied in the provider after ${times(applied.tries)}; the run was stopped before calling the model.`,
-        };
+        return block(
+          "applied_state_unavailable",
+          `Could not read what is applied in the provider after ${times(applied.tries)}; the run was stopped before calling the model.`,
+          grants,
+        );
       }
       if (applied.value === null) {
-        return { allowed: false, reason: "not_applied", message: "Nothing is applied in the provider for this agent; the run was stopped before calling the model.", hint: HINT_DIFF };
+        return block("not_applied", "Nothing is applied in the provider for this agent; the run was stopped before calling the model.", grants, HINT_DIFF);
       }
       if (applied.value !== spec.value.hash) {
-        return {
-          allowed: false,
-          reason: "hash_mismatch",
-          message: "What is applied in the provider differs from the active spec in Inkus; the run was stopped before calling the model.",
-          hint: HINT_DIFF,
-        };
+        return block(
+          "hash_mismatch",
+          "What is applied in the provider differs from the active spec in Inkus; the run was stopped before calling the model.",
+          grants,
+          HINT_DIFF,
+        );
       }
-      return { allowed: true, specHash: spec.value.hash };
+      return { allowed: true, specHash: spec.value.hash, grants };
     },
   };
 }

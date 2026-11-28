@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FakeInkus, createInkusSpecResolver, inkusSpecHash, type InkusClient, type InkusSpecFields } from "@brad/adapter-inkus";
+import { FakeInkus, createInkusSpecResolver, inkusSpecHash, type InkusReadClient, type InkusSpecFields } from "@brad/adapter-inkus";
 import { generateDraftAgents } from "@brad/agent-factory";
 import { demoGrants, demoLifeMap, demoNow, type AgentDefinition } from "@brad/domain";
 import { FixedApprovalBroker, createSpecGate, echoTool, runTurn, type ExecutionGate, type ModelAdapter, type ModelTurn, type RunTurnOptions } from "../src";
@@ -48,7 +48,16 @@ async function inkusWith(fields: InkusSpecFields, activate: boolean) {
 
 const fast = { retryDelayMs: 0, timeoutMs: 50, sleep: async () => {} };
 
-function gateFor(client: Pick<InkusClient, "getActiveSpec">, actorId: string, applied: () => Promise<string | null>, extra: object = {}) {
+/** A read client for tests: only `getActiveSpec` is interesting, the rest answers "nothing". */
+function readClient(partial: Pick<InkusReadClient, "getActiveSpec"> & Partial<InkusReadClient>): InkusReadClient {
+  return { getSkill: async () => null, listGrants: async () => [], ...partial };
+}
+
+const allow: ExecutionGate = {
+  check: async () => ({ allowed: true, specHash: "x", grants: { report: { known: false }, summary: "Grants: unknown" } }),
+};
+
+function gateFor(client: InkusReadClient, actorId: string, applied: () => Promise<string | null>, extra: object = {}) {
   return createSpecGate({
     resolveSpec: createInkusSpecResolver(client, () => actorId),
     appliedHash: applied,
@@ -76,7 +85,7 @@ describe("runTurn gate (E2)", () => {
       },
     };
     const model = new CountingModel();
-    const result = await runTurn(options(gateFor(down, "actor-x", async () => "h"), model));
+    const result = await runTurn(options(gateFor(readClient(down), "actor-x", async () => "h"), model));
     expect(result.status).toBe("blocked");
     expect(result.blocked?.reason).toBe("inkus_unavailable");
     expect(result.blocked?.message).toMatch(/Inkus returned an error after 2 attempts/);
@@ -95,7 +104,7 @@ describe("runTurn gate (E2)", () => {
       },
     };
     const model = new CountingModel();
-    const result = await runTurn(options(gateFor(hanging, "actor-x", async () => "h", { timeoutMs: 5 }), model));
+    const result = await runTurn(options(gateFor(readClient(hanging), "actor-x", async () => "h", { timeoutMs: 5 }), model));
     expect(result.status).toBe("blocked");
     expect(result.blocked?.reason).toBe("inkus_unavailable");
     expect(result.blocked?.message).toMatch(/did not answer in time after 2 attempts/);
@@ -114,7 +123,7 @@ describe("runTurn gate (E2)", () => {
       },
     };
     const model = new CountingModel();
-    const gate = gateFor(flaky, actorId, async () => inkusSpecHash(FIELDS));
+    const gate = gateFor(readClient(flaky), actorId, async () => inkusSpecHash(FIELDS));
     expect((await runTurn(options(gate, model))).status).toBe("completed");
     const before = n;
     await runTurn(options(gate, model));
@@ -188,7 +197,7 @@ describe("runTurn gate (E2)", () => {
         throw new Error("https://inkus.example/mcp?token=FICTIONAL-SECRET failed");
       },
     };
-    const result = await runTurn(options(gateFor(down, "actor-x", async () => "h"), new CountingModel()));
+    const result = await runTurn(options(gateFor(readClient(down), "actor-x", async () => "h"), new CountingModel()));
     const text = JSON.stringify(result.blocked);
     expect(text).not.toMatch(/FICTIONAL-SECRET|inkus\.example|token/i);
     const { inkus, actorId } = await inkusWith(FIELDS, true);
@@ -220,11 +229,11 @@ describe("runTurn gate (E2)", () => {
 
   it("refuses to run at all when no gate is passed (no permissive default)", async () => {
     const model = new CountingModel();
-    const withoutGate: Partial<RunTurnOptions> = options({ check: async () => ({ allowed: true, specHash: "x" }) }, model);
+    const withoutGate: Partial<RunTurnOptions> = options(allow, model);
     delete withoutGate.gate;
     await expect(runTurn(withoutGate as RunTurnOptions)).rejects.toThrow(/requires a `gate`/);
     // @ts-expect-error `gate` is required: this line stops compiling the day it becomes optional.
-    void (() => runTurn({ ...options({ check: async () => ({ allowed: true, specHash: "x" }) }, model), gate: undefined }));
+    void (() => runTurn({ ...options(allow, model), gate: undefined }));
     await expect(runTurn({ ...withoutGate, gate: undefined } as unknown as RunTurnOptions)).rejects.toThrow(/requires a `gate`/);
     expect(model.calls).toBe(0);
   });

@@ -11,7 +11,9 @@ function agents(approve: string[] = []): AgentDefinition[] {
 const policy = { grants: demoGrants, boundaries: demoLifeMap.boundaries };
 const now = () => demoNow;
 /** Test-only: a gate that always allows. The package itself ships no permissive gate. */
-const openGate: ExecutionGate = { check: async () => ({ allowed: true, specHash: "test-hash" }) };
+const openGate: ExecutionGate = {
+  check: async () => ({ allowed: true, specHash: "test-hash", grants: { report: { known: false }, summary: "Grants: unknown" } }),
+};
 
 describe("runTurn", () => {
   it("executes an allowed tool call and finishes with the model's final text", async () => {

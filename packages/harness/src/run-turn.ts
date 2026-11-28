@@ -1,6 +1,6 @@
 import type { AgentDefinition, Boundaries, ConsentGrant, LearningEvent, LifeDomainId } from "@brad/domain";
 import { evaluate, type PolicyContext } from "@brad/policy-engine";
-import type { ExecutionGate, GateDecision } from "./gate";
+import { summarizeGrants, type ExecutionGate, type GateDecision, type GrantsInfo } from "./gate";
 import type { ApprovalBroker, ModelAdapter, RunResult, RunStep, ToolCall, ToolExecutor, ToolResult, TurnContext } from "./types";
 
 export interface RunTurnOptions {
@@ -56,17 +56,25 @@ export async function runTurn(options: RunTurnOptions): Promise<RunResult> {
   try {
     decision = await options.gate.check(agent.id);
   } catch {
-    decision = { allowed: false, reason: "gate_error", message: "The pre-execution gate failed; the run was stopped before calling the model." };
+    const grants: GrantsInfo = { report: { known: false }, summary: summarizeGrants({ known: false }) };
+    decision = {
+      allowed: false,
+      reason: "gate_error",
+      message: `The pre-execution gate failed; the run was stopped before calling the model. ${grants.summary}`,
+      grants,
+    };
   }
   if (decision.allowed !== true) {
     const { reason, message, hint } = decision;
-    return { agentId: agent.id, goal, steps, finalText: null, status: "blocked", blocked: { reason, message, ...(hint ? { hint } : {}) } };
+    return { agentId: agent.id, goal, steps, finalText: null, status: "blocked", blocked: { reason, message, ...(hint ? { hint } : {}) }, gate: { grants: decision.grants } };
   }
+
+  const gateInfo = { specHash: decision.specHash, grants: decision.grants };
 
   for (let step = 0; step < maxSteps; step++) {
     const turn = await model.next({ agent, goal, learnings, history });
     if (turn.toolCalls.length === 0) {
-      return { agentId: agent.id, goal, steps, finalText: turn.text, status: "completed" };
+      return { agentId: agent.id, goal, steps, finalText: turn.text, status: "completed", gate: gateInfo };
     }
 
     for (const call of turn.toolCalls) {
@@ -110,5 +118,5 @@ export async function runTurn(options: RunTurnOptions): Promise<RunResult> {
     }
   }
 
-  return { agentId: agent.id, goal, steps, finalText: null, status: "budget_exceeded" };
+  return { agentId: agent.id, goal, steps, finalText: null, status: "budget_exceeded", gate: gateInfo };
 }
