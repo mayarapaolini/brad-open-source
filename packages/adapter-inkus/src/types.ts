@@ -1,3 +1,5 @@
+import type { ConsentGrant } from "@brad/domain";
+
 /** Shapes used by Inkus' MCP tools (only the fields Brad reads or writes). */
 export interface InkusActor {
   id: string;
@@ -6,7 +8,21 @@ export interface InkusActor {
   description?: string | null;
 }
 
+/** A skill the agent uses, pinned to a version (skills are separate items in Inkus, shared by agents). */
+export interface InkusSkillRef {
+  skill_id: string;
+  version: number;
+}
+
+export interface InkusSkill {
+  id: string;
+  version: number;
+  status: "draft" | "active" | "deprecated";
+}
+
 export interface InkusSpecFields {
+  /** Skills the spec references, by id and pinned version. */
+  skill_refs?: InkusSkillRef[] | null;
   mission?: string | null;
   scope?: string | null;
   responsibilities?: string[] | null;
@@ -55,6 +71,19 @@ export interface InkusRecordLearningInput {
 export interface InkusRecallLearningsQuery {
   domain?: string | null;
   limit?: number;
+}
+
+/**
+ * What the pre-execution gate (and, later, `brad diff`) may call: reads only. There is no write method on this type, so
+ * nothing that writes to Inkus can be reached through it (plan section 9.3). It is built with the read token.
+ */
+export interface InkusReadClient {
+  /** The active spec, or the latest draft/deprecated one when none is active; null when the actor has no spec. */
+  getActiveSpec(actorId: string): Promise<InkusSpec | null>;
+  /** The pinned version of a skill, or null when it does not exist. */
+  getSkill(skillId: string, version: number): Promise<InkusSkill | null>;
+  /** The consent grants of an agent. Informational for the gate: it never blocks a run because of them. */
+  listGrants(agentId: string): Promise<ConsentGrant[]>;
 }
 
 /** The operations Brad needs from Inkus. The MCP client and the test fake both implement it. */

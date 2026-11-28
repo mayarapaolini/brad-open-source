@@ -163,6 +163,7 @@ describe("brad CLI", () => {
     expect(code).toBe(EXIT.ok);
     const report = out.join("\n");
     expect(report).toContain("No Inkus connection for this agent");
+    expect(report).toContain("Gate: local pilot");
     expect(report).toMatch(/read_notes: refused — denied by policy \(grant_present\)/);
     expect(report).toContain("Final:");
     expect(report).toContain("Stored as local decision record");

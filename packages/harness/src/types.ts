@@ -1,4 +1,5 @@
 import type { AgentDefinition, Capability, LearningEvent } from "@brad/domain";
+import type { GateBlockReason, GrantsInfo } from "./gate";
 
 /**
  * Contracts for a minimal agent-execution harness (ADR-0007). The model itself is never part
@@ -71,7 +72,8 @@ export interface RunStep {
   outcome: RunStepOutcome;
 }
 
-export type RunStatus = "completed" | "budget_exceeded";
+/** "blocked": the pre-execution gate said no, so the model was never called. */
+export type RunStatus = "completed" | "budget_exceeded" | "blocked";
 
 export interface RunResult {
   agentId: string;
@@ -79,4 +81,9 @@ export interface RunResult {
   steps: RunStep[];
   finalText: string | null;
   status: RunStatus;
+  /** Why the gate stopped the run; set only when `status` is "blocked". */
+  blocked?: { reason: GateBlockReason; message: string; hint?: string };
+  /** What the gate saw before this run, for completed AND blocked runs: the spec hash it matched (when allowed) and the
+   *  grant picture. Informational: grants never block a run here. */
+  gate?: { specHash?: string; grants: GrantsInfo };
 }

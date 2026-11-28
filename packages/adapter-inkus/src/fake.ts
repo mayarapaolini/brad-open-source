@@ -1,11 +1,14 @@
 import { demoInkusCatalogRecords } from "@brad/discovery";
+import type { ConsentGrant } from "@brad/domain";
 import type {
   InkusActor,
   InkusClient,
   InkusDatabaseRecord,
   InkusLearningEvent,
   InkusRecallLearningsQuery,
+  InkusReadClient,
   InkusRecordLearningInput,
+  InkusSkill,
   InkusSpec,
   InkusSpecFields,
 } from "./types";
@@ -19,7 +22,9 @@ export const DEMO_QUESTIONS_DB = "demo-questions-db";
 export const DEMO_ANSWERS_DB = "demo-answers-db";
 
 /** In-memory Inkus for tests and the offline demo. Mirrors versioning: new versions start as drafts. */
-export class FakeInkus implements InkusClient {
+export class FakeInkus implements InkusClient, InkusReadClient {
+  skills: InkusSkill[] = [];
+  grants: ConsentGrant[] = [];
   actors: InkusActor[] = [];
   specs: InkusSpec[] = [];
   databases: Record<string, InkusDatabaseRecord[]> = {};
@@ -44,6 +49,15 @@ export class FakeInkus implements InkusClient {
     const spec =
       versions.find((s) => s.status === "active") ?? versions.find((s) => s.status === "draft") ?? versions[0] ?? null;
     return spec ? structuredClone(spec) : null;
+  }
+
+  async getSkill(skillId: string, version: number): Promise<InkusSkill | null> {
+    const skill = this.skills.find((s) => s.id === skillId && s.version === version);
+    return skill ? structuredClone(skill) : null;
+  }
+
+  async listGrants(agentId: string): Promise<ConsentGrant[]> {
+    return structuredClone(this.grants.filter((g) => g.agentId === agentId));
   }
 
   async createActor(input: { name: string; description: string }): Promise<InkusActor> {
